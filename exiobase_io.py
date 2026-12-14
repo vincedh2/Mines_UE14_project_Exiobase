@@ -143,19 +143,38 @@ def calculate_kbar_from_cfc(Kbar_v382, CFC_new):
 
 # ---------- Kbar .mat -> feather (one file at a time) ----------
 def get_kbar(mat_path, key, out_path, ref_index, re_import_exiobase=False):
-    """Load a Kbar from .mat (cached as feather) and check labels against ref_index."""
     import pyarrow.feather as feather
-    if os.path.exists(out_path) and not re_import_exiobase:
-        print(f"✓ {Path(out_path).name} exists")
-    else:
+
+    def _build():
         if mat_path is None or not os.path.exists(mat_path):
-            raise FileNotFoundError(f"{out_path} missing and .mat not found: {mat_path}")
+            raise FileNotFoundError(f".mat not found: {mat_path}")
         print(f"Loading {key} from {mat_path}...")
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         feather.write_feather(load_kbar(mat_path, key=key).fillna(0), out_path)
+
+    if re_import_exiobase or not os.path.exists(out_path):
+        _build()
+    else:
+        print(f"✓ {Path(out_path).name} exists")
     K = feather.read_feather(out_path).fillna(0)
-    assert K.index.equals(ref_index), f"{Path(out_path).name}: index mismatch with Z (newest)"
-    assert K.columns.equals(ref_index), f"{Path(out_path).name}: columns mismatch with Z (newest)"
+
+    def _norm(idx):  # neutralise les différences de type et d'espaces
+        return pd.MultiIndex.from_tuples([tuple(str(v).strip() for v in t) for t in idx],
+                                         names=ref_index.names)
+    ref = _norm(ref_index)
+
+    if set(_norm(K.index)) != set(ref) and os.path.exists(str(mat_path)):
+        print(f"⚠ {Path(out_path).name} incohérent avec Z → reconstruction depuis le .mat")
+        _build()
+        K = feather.read_feather(out_path).fillna(0)
+
+    K.index, K.columns = _norm(K.index), _norm(K.columns)
+    if set(K.index) != set(ref):
+        raise ValueError(f"{Path(out_path).name}: labels incompatibles avec Z.\n"
+                         f"Seulement dans Kbar : {sorted(set(K.index)-set(ref))[:5]}\n"
+                         f"Seulement dans Z    : {sorted(set(ref)-set(K.index))[:5]}")
+    K = K.reindex(index=ref, columns=ref)
+    K.index = K.columns = ref_index      # retrouve exactement l'index de Z
     print(f"  ✓ {Path(out_path).name}: {K.shape}")
     return K
 
@@ -353,7 +372,7 @@ def generate_exiobase(data_folder='Data/', year=2019, system='pxp', *,
                                 version_kbar, re_import_exiobase)
             Kbar_v382 = get_kbar(kbar_v382_path, 'Kbar',
                                  f"{data_folder}Kbar/source_Kbar_{version_kbar}_{year}_{system}.feather",
-                                 x.index, re_import_exiobase)
+                                 x.index, re_import_exiobase or recalculate_kbar)
             Kbar = calculate_kbar_from_x(Kbar_v382, x_v382, x)
             _save_kbar(Kbar, out_path)
 
@@ -361,7 +380,7 @@ def generate_exiobase(data_folder='Data/', year=2019, system='pxp', *,
             print(f"Computing Kbar (from_CFC, {year})...")
             Kbar_v382 = get_kbar(kbar_v382_path, 'Kbar',
                                  f"{data_folder}Kbar/source_Kbar_{version_kbar}_{year}_{system}.feather",
-                                 x.index, re_import_exiobase)
+                                 x.index, re_import_exiobase or recalculate_kbar)
             CFC_new = _load_cfc(data_folder, year, system)
             Kbar = calculate_kbar_from_cfc(Kbar_v382, CFC_new)
             _save_kbar(Kbar, out_path)
@@ -371,7 +390,7 @@ def generate_exiobase(data_folder='Data/', year=2019, system='pxp', *,
             print(f"Computing Kbar (nowcasting, base {base_year} -> {year})...")
             Kbar_base = get_kbar(kbar_base_path, 'KbarCfc',
                                  f"{data_folder}Kbar/source_KbarCfc_{base_year}_{system}.feather",
-                                 x.index, re_import_exiobase)
+                                 x.index, re_import_exiobase or recalculate_kbar)
             Kbar = calculate_kbar_from_coefficients(Z, Y, Kbar_base, Data_folder=data_folder,
                                                     target_year=year, base_year=base_year,
                                                     system=system)
