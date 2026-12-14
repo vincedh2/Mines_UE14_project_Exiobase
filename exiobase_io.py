@@ -17,8 +17,10 @@ def iso3_to_iso2(code):
 def load_kbar(path, key):
     import scipy.io
     mat = scipy.io.loadmat(path)
-    countries_iso2 = [iso3_to_iso2(mat['countries'][i, 0][0]) for i in range(mat['countries'].shape[0])]
-    sectors = [mat['prodLabels'][i, 0][0] for i in range(mat['prodLabels'].shape[0])]
+    countries_iso2 = [str(iso3_to_iso2(str(mat['countries'][i, 0][0])))
+                      for i in range(mat['countries'].shape[0])]
+    sectors = [str(mat['prodLabels'][i, 0][0]).strip()
+               for i in range(mat['prodLabels'].shape[0])]
     index = pd.MultiIndex.from_product([countries_iso2, sectors], names=['region', 'sector'])
     return pd.DataFrame(mat[key].toarray(), index=index, columns=index)
 
@@ -156,7 +158,12 @@ def get_kbar(mat_path, key, out_path, ref_index, re_import_exiobase=False):
         _build()
     else:
         print(f"✓ {Path(out_path).name} exists")
-    K = feather.read_feather(out_path).fillna(0)
+    try:
+        K = feather.read_feather(out_path).fillna(0)
+    except Exception as e:   # corrupted / unreadable cache (e.g. old file written with NumPy 2 labels)
+        print(f"⚠ {Path(out_path).name} unreadable ({type(e).__name__}) → rebuilding from the .mat")
+        _build()
+        K = feather.read_feather(out_path).fillna(0)
 
     def _norm(idx):  # neutralise les différences de type et d'espaces
         return pd.MultiIndex.from_tuples([tuple(str(v).strip() for v in t) for t in idx],
